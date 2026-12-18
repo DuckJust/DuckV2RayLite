@@ -1,7 +1,9 @@
-# parser.py
+# sub_parser.py
+# sub_parser.py
 import base64
 import json
-from urllib.parse import urlparse, parse_qs, unquote
+from typing import Optional
+from urllib.parse import urlparse, parse_qs, unquote, quote
 
 
 def b64_decode_safe(s: str) -> bytes:
@@ -41,8 +43,10 @@ def parse_vmess(uri: str) -> dict:
         "host": data.get("host", ""),
         "path": data.get("path", "/") or "/",
         "fp": data.get("fp", ""),
+        "headerType": data.get("type", "") or "",
         "pbk": "",
         "sid": "",
+        "spx": "",
         "flow": "",
     }
 
@@ -64,7 +68,11 @@ def parse_vless(uri: str) -> dict:
         "fp": qs.get("fp", [""])[0],
         "pbk": qs.get("pbk", [""])[0],
         "sid": qs.get("sid", [""])[0],
+        "spx": qs.get("spx", [""])[0],
         "flow": qs.get("flow", [""])[0],
+        "headerType": qs.get("headerType", [""])[0],
+        "alpn": qs.get("alpn", [""])[0],
+        "mode": qs.get("mode", ["auto"])[0],
     }
 
 
@@ -83,8 +91,12 @@ def parse_trojan(uri: str) -> dict:
         "host": qs.get("host", [""])[0],
         "path": unquote(qs.get("path", ["/"])[0]),
         "fp": qs.get("fp", [""])[0],
-        "pbk": "",
-        "sid": "",
+        "pbk": qs.get("pbk", [""])[0],
+        "sid": qs.get("sid", [""])[0],
+        "spx": qs.get("spx", [""])[0],
+        "headerType": qs.get("headerType", [""])[0],
+        "alpn": qs.get("alpn", [""])[0],
+        "mode": qs.get("mode", ["auto"])[0],
         "flow": "",
     }
 
@@ -145,3 +157,102 @@ def parse_subscription(text: str) -> list:
         except Exception as e:
             print(f"[parser] skip: {line[:40]}... ({e})")
     return configs
+
+
+def config_to_uri(cfg: dict) -> Optional[str]:
+    """تبدیل دیکشنری کانفیگ به لینک استاندارد برای ذخیره در فایل txt."""
+    t = (cfg.get("type") or "").lower()
+    name = cfg.get("name") or t
+    addr = cfg.get("address") or ""
+    port = cfg.get("port") or ""
+    if not addr or not port:
+        return None
+
+    if t == "vmess":
+        payload = {
+            "v": "2",
+            "ps": name,
+            "add": addr,
+            "port": int(port),
+            "id": cfg.get("uuid", ""),
+            "aid": int(cfg.get("alterId", 0) or 0),
+            "scy": cfg.get("cipher", "auto") or "auto",
+            "net": cfg.get("network", "tcp") or "tcp",
+            "type": cfg.get("headerType", "none") or "none",
+            "host": cfg.get("host", ""),
+            "path": cfg.get("path", "/") or "/",
+            "tls": "" if (cfg.get("security") or "none") == "none" else cfg.get("security", ""),
+            "sni": cfg.get("sni", ""),
+            "fp": cfg.get("fp", ""),
+        }
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return "vmess://" + base64.b64encode(raw).decode("ascii")
+
+    if t == "vless":
+        uuid_val = quote(str(cfg.get("uuid", "")), safe="")
+        params = {}
+        if cfg.get("network"):
+            params["type"] = cfg["network"]
+        if cfg.get("security") and cfg.get("security") != "none":
+            params["security"] = cfg["security"]
+        if cfg.get("sni"):
+            params["sni"] = cfg["sni"]
+        if cfg.get("host"):
+            params["host"] = cfg["host"]
+        if cfg.get("path"):
+            params["path"] = cfg["path"]
+        if cfg.get("fp"):
+            params["fp"] = cfg["fp"]
+        if cfg.get("pbk"):
+            params["pbk"] = cfg["pbk"]
+        if cfg.get("sid"):
+            params["sid"] = cfg["sid"]
+        if cfg.get("spx"):
+            params["spx"] = cfg["spx"]
+        if cfg.get("flow"):
+            params["flow"] = cfg["flow"]
+        if cfg.get("headerType"):
+            params["headerType"] = cfg["headerType"]
+        if cfg.get("alpn"):
+            params["alpn"] = cfg["alpn"] if isinstance(cfg["alpn"], str) else ",".join(cfg["alpn"])
+        query = "&".join(f"{k}={quote(str(v), safe='')}" for k, v in params.items() if v != "")
+        frag = quote(str(name), safe="")
+        return f"vless://{uuid_val}@{addr}:{port}" + (f"?{query}" if query else "") + (f"#{frag}" if frag else "")
+
+    if t == "trojan":
+        pw_val = quote(str(cfg.get("password", "")), safe="")
+        params = {}
+        if cfg.get("network"):
+            params["type"] = cfg["network"]
+        if cfg.get("security"):
+            params["security"] = cfg["security"]
+        if cfg.get("sni"):
+            params["sni"] = cfg["sni"]
+        if cfg.get("host"):
+            params["host"] = cfg["host"]
+        if cfg.get("path"):
+            params["path"] = cfg["path"]
+        if cfg.get("fp"):
+            params["fp"] = cfg["fp"]
+        if cfg.get("pbk"):
+            params["pbk"] = cfg["pbk"]
+        if cfg.get("sid"):
+            params["sid"] = cfg["sid"]
+        if cfg.get("spx"):
+            params["spx"] = cfg["spx"]
+        if cfg.get("headerType"):
+            params["headerType"] = cfg["headerType"]
+        if cfg.get("alpn"):
+            params["alpn"] = cfg["alpn"] if isinstance(cfg["alpn"], str) else ",".join(cfg["alpn"])
+        query = "&".join(f"{k}={quote(str(v), safe='')}" for k, v in params.items() if v != "")
+        frag = quote(str(name), safe="")
+        return f"trojan://{pw_val}@{addr}:{port}" + (f"?{query}" if query else "") + (f"#{frag}" if frag else "")
+
+    if t == "ss":
+        method = cfg.get("method", "")
+        password = cfg.get("password", "")
+        userinfo = base64.b64encode(f"{method}:{password}".encode("utf-8")).decode("ascii")
+        frag = quote(str(name), safe="")
+        return f"ss://{userinfo}@{addr}:{port}" + (f"#{frag}" if frag else "")
+
+    return None

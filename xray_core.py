@@ -6,9 +6,8 @@ import time
 from pathlib import Path
 
 # --- تنظیمات مسیر جدید ---
-# فایل‌های Xray را داخل پوشه core قرار می‌دهیم
 XRAY_DIR = Path(__file__).parent / "core"
-XRAY_DIR.mkdir(exist_ok=True)  # اگر پوشه وجود نداشت، خودکار می‌سازد
+XRAY_DIR.mkdir(exist_ok=True)
 
 XRAY_EXE = XRAY_DIR / "xray.exe"
 CONFIG_PATH = XRAY_DIR / "config.json"
@@ -34,42 +33,88 @@ def kill_zombie_xray():
 
 
 def _build_stream_settings(cfg: dict) -> dict:
-    net = cfg.get("network", "tcp")
+    net = (cfg.get("network") or "tcp").lower()
     security = (cfg.get("security") or "none").lower()
     host_header = cfg.get("host") or cfg.get("sni") or cfg["address"]
-
+    path = cfg.get("path", "/") or "/"
     stream = {"network": net}
 
+    # --- تنظیمات بر اساس نوع شبکه (Transport) ---
     if net == "ws":
         stream["wsSettings"] = {
-            "path": cfg.get("path", "/"),
+            "path": path,
             "headers": {"Host": host_header},
         }
     elif net == "grpc":
         stream["grpcSettings"] = {
-            "serviceName": cfg.get("path", "").lstrip("/") or ""
+            "serviceName": path.lstrip("/") or "",
         }
-    elif net == "h2":
+    elif net in ("h2", "http"):
         stream["httpSettings"] = {
-            "path": cfg.get("path", "/"),
+            "path": path,
             "host": [host_header],
         }
+    elif net == "httpupgrade":
+        stream["httpupgradeSettings"] = {
+            "path": path,
+            "host": host_header,
+        }
+    elif net == "xhttp":
+        stream["xhttpSettings"] = {
+            "path": path,
+            "host": host_header,
+            "mode": cfg.get("mode", "auto"),
+        }
+    elif net in ("kcp", "mkcp"):
+        header_type = cfg.get("headerType", "none") or "none"
+        stream["kcpSettings"] = {
+            "mtu": 1350,
+            "tti": 50,
+            "uplinkCapacity": 5,
+            "downlinkCapacity": 20,
+            "congestion": False,
+            "readBufferSize": 1,
+            "writeBufferSize": 1,
+            "header": {"type": header_type},
+            "seed": cfg.get("seed", "") or "",
+        }
+    elif net == "quic":
+        header_type = cfg.get("headerType", "none") or "none"
+        stream["quicSettings"] = {
+            "security": cfg.get("quicSecurity", "none") or "none",
+            "key": cfg.get("quicKey", "") or "",
+            "header": {"type": header_type},
+        }
+    elif net == "tcp":
+        # پشتیبانی از TCP با هدر HTTP (برای کانفیگ‌های قدیمی VMess)
+        if (cfg.get("headerType") or "").lower() == "http":
+            stream["tcpSettings"] = {
+                "header": {
+                    "type": "http",
+                    "request": {
+                        "path": [path],
+                        "headers": {"Host": [host_header]},
+                    },
+                }
+            }
 
+    # --- تنظیمات امنیتی (TLS / REALITY) ---
     if security == "tls":
         stream["security"] = "tls"
         stream["tlsSettings"] = {
             "serverName": cfg.get("sni") or host_header,
             "allowInsecure": False,
             "fingerprint": cfg.get("fp") or "chrome",
+            "alpn": cfg.get("alpn") or ["h2", "http/1.1"],
         }
     elif security == "reality":
         stream["security"] = "reality"
         stream["realitySettings"] = {
-            "serverName": cfg.get("sni", ""),
+            "serverName": cfg.get("sni", "") or host_header,
             "fingerprint": cfg.get("fp") or "chrome",
-            "publicKey": cfg.get("pbk", ""),
-            "shortId": cfg.get("sid", ""),
-            "spiderX": "/",
+            "publicKey": cfg.get("pbk", "") or "",
+            "shortId": cfg.get("sid", "") or "",
+            "spiderX": cfg.get("spx", "/") or "/",
         }
 
     return stream
@@ -138,6 +183,38 @@ def _build_outbound(cfg: dict) -> dict:
             "streamSettings": {"network": "tcp"},
         }
 
+    if t == "socks":
+        server = {
+            "address": cfg["address"],
+            "port": cfg["port"],
+        }
+        if cfg.get("username"):
+            server["users"] = [{
+                "user": cfg["username"],
+                "pass": cfg.get("password", "") or "",
+            }]
+        return {
+            "protocol": "socks",
+            "settings": {"servers": [server]},
+            "streamSettings": _build_stream_settings(cfg),
+        }
+
+    if t == "http":
+        server = {
+            "address": cfg["address"],
+            "port": cfg["port"],
+        }
+        if cfg.get("username"):
+            server["users"] = [{
+                "user": cfg["username"],
+                "pass": cfg.get("password", "") or "",
+            }]
+        return {
+            "protocol": "http",
+            "settings": {"servers": [server]},
+            "streamSettings": _build_stream_settings(cfg),
+        }
+
     raise ValueError(f"پروتکل پشتیبانی نمی‌شود: {t}")
 
 
@@ -169,7 +246,6 @@ def build_full_config(cfg: dict,
         ]
     }
 
-    # اگر پورت API صفر نبود، بخش استتس و API را اضافه کن
     if api_port:
         config["stats"] = {}
         config["api"] = {"tag": "api", "services": ["StatsService"]}
@@ -201,13 +277,12 @@ def start_xray(config: dict, config_path: Path = CONFIG_PATH) -> subprocess.Pope
 
     log_file = open(LOG_PATH, "w", encoding="utf-8")
 
-    # اجرای xray با cwd تنظیم شده روی پوشه core
     proc = subprocess.Popen(
         [str(XRAY_EXE), "run", "-c", config_path.name],
         stdout=log_file,
         stderr=subprocess.STDOUT,
         creationflags=creationflags,
-        cwd=str(XRAY_DIR)  # <--- این خط باعث می‌شود xray فایل‌های geoip و wintun را پیدا کند
+        cwd=str(XRAY_DIR)
     )
     proc._log_file = log_file  # type: ignore[attr-defined]
     return proc
