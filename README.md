@@ -177,7 +177,7 @@ DuckV2RayLite/
 </div>
 
 ```text
-1.0.1
+1.0.0
 download: https://github.com/DuckJust/DuckV2RayLite/releases
 - رفع باگ‌ها
 - اضافه شدن تم‌های جدید
