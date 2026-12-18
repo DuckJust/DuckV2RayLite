@@ -2,17 +2,20 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import time
 import traceback
 import uuid
+import webbrowser
 from datetime import datetime
 from pathlib import Path
+from html import escape as _html_escape
 from urllib.parse import urlparse
 
 import requests
-from PyQt5.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QThread, pyqtSignal, QEvent
+from PyQt5.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QThread, QTimer, pyqtSignal, QEvent
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QAction, QActionGroup, QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog,
@@ -39,6 +42,23 @@ CONSUMPTION_FILE = Path(__file__).parent / "consumption.json"
 SETTINGS_FILE = Path(__file__).parent / "settings.json"
 
 TEST_RESULT_FIELDS = ("_latency", "_kind", "_reason", "_details")
+
+# ---- Update checker settings ----
+# هر بار که نسخه جدید منتشر می‌کنی، این عدد را در کد افزایش بده (مثلاً 1.0.1)
+APP_VERSION = "1.0.0"
+# فایل متنی روی گیت‌هاب (خط اول = شماره نسخه، بقیه = توضیح تغییرات)
+UPDATE_INFO_URL = "https://raw.githubusercontent.com/DuckJust/DuckV2RayLite/main/version.txt"
+# اگر در version.txt خطی به شکل «download: https://...» نباشد، این صفحه باز می‌شود
+RELEASES_URL = "https://github.com/DuckJust/DuckV2RayLite/releases"
+# چک خودکار بعد از این مدت (میلی‌ثانیه) از باز شدن برنامه، بی‌صدا انجام می‌شود
+UPDATE_AUTO_CHECK_DELAY_MS = 4000
+# پیام‌های بلندتر از این در لاگ پایین کوتاه نمایش داده می‌شوند (متن کامل در دکمه «جزئیات»)
+STATUS_MAX_CHARS = 140
+
+# ---- About dialog ----
+ABOUT_DEVELOPER = "duckjust 6821"
+ABOUT_TELEGRAM_URL = "https://t.me/DuckWe2ray"
+ABOUT_GITHUB_URL = "https://github.com/DuckJust"
 
 THEMES = {
     "neon_blue": {
@@ -778,6 +798,190 @@ QMenu::item:selected {
     },
 }
 
+# ---------------------- Extra themes (generated from one template) ----------------------
+
+_THEME_QSS_TEMPLATE = """
+QWidget {
+    background-color: @bg@;
+    color: @text@;
+    font-family: Tahoma, Arial, sans-serif;
+    font-size: 9pt;
+}
+QMenuBar {
+    background-color: @panel@;
+    color: @soft@;
+    border-bottom: 1px solid @border@;
+    padding: 4px 6px;
+}
+QMenuBar::item {
+    padding: 6px 12px;
+    margin: 0 3px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+}
+QMenuBar::item:selected, QMenuBar::item:pressed {
+    background-color: @sel@;
+    color: @bright@;
+    border: 1px solid @accent@;
+}
+QMenuBar::item:disabled {
+    color: @muted@;
+}
+QTreeWidget, QListWidget {
+    background-color: @panel@;
+    alternate-background-color: @panel_alt@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 6px;
+    padding: 4px;
+    outline: none;
+}
+QTreeWidget::item, QListWidget::item {
+    padding: 6px 8px;
+    margin: 1px 0;
+    border-bottom: 1px solid @border@;
+}
+QTreeWidget::item:selected, QListWidget::item:selected {
+    background-color: @sel@;
+    color: @bright@;
+    border: 1px solid @accent@;
+}
+QTreeWidget::item:hover, QListWidget::item:hover {
+    background-color: @hover@;
+}
+QHeaderView::section {
+    background-color: @panel_alt@;
+    color: @soft@;
+    border: none;
+    border-right: 1px solid @border@;
+    border-bottom: 1px solid @accent@;
+    padding: 6px 8px;
+    font-weight: bold;
+}
+QPushButton {
+    background-color: @panel_alt@;
+    color: @bright@;
+    border: 1px solid @soft@;
+    border-radius: 5px;
+    padding: 7px 14px;
+    font-weight: bold;
+}
+QPushButton:hover {
+    background-color: @hover@;
+    border: 1px solid @accent@;
+    color: #ffffff;
+}
+QPushButton:pressed {
+    background-color: @accent@;
+    color: @bg@;
+}
+QPushButton:disabled {
+    background-color: @panel@;
+    color: @muted@;
+    border: 1px solid @border@;
+}
+QCheckBox {
+    color: @soft@;
+    spacing: 8px;
+    padding: 2px 4px;
+}
+QCheckBox::indicator {
+    width: 15px;
+    height: 15px;
+    border-radius: 3px;
+    border: 1px solid @soft@;
+    background-color: @panel@;
+}
+QCheckBox::indicator:checked {
+    background-color: @accent@;
+    border: 1px solid @bright@;
+}
+QLineEdit, QTextEdit {
+    background-color: @panel@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 5px;
+    padding: 6px;
+}
+QLineEdit:focus, QTextEdit:focus {
+    border: 1px solid @accent@;
+}
+QProgressBar {
+    background-color: @panel@;
+    border: 1px solid @border@;
+    border-radius: 4px;
+}
+QProgressBar::chunk {
+    background-color: @accent@;
+}
+QMenu {
+    background-color: @panel@;
+    color: @text@;
+    border: 1px solid @accent@;
+    padding: 4px;
+}
+QMenu::item {
+    padding: 6px 14px;
+    border-radius: 4px;
+}
+QMenu::item:selected {
+    background-color: @sel@;
+    color: @bright@;
+}
+"""
+
+
+def _make_theme(title, accent, soft, bright, bg, panel, panel_alt, border, sel, hover, text, muted):
+    qss = _THEME_QSS_TEMPLATE
+    for name, value in (
+        ("accent", accent), ("soft", soft), ("bright", bright), ("bg", bg),
+        ("panel_alt", panel_alt), ("panel", panel), ("border", border), ("sel", sel),
+        ("hover", hover), ("text", text), ("muted", muted),
+    ):
+        qss = qss.replace(f"@{name}@", value)
+    return {
+        "title": title,
+        "accent": accent,
+        "accent_soft": soft,
+        "accent_bright": bright,
+        "titlebar_bg": panel,
+        "titlebar_border": accent,
+        "chart_bg": bg,
+        "chart_border": border,
+        "chart_text": soft,
+        "connected_bg": sel,
+        "connected_fg": bright,
+        "status_bg": panel,
+        "status_border": border,
+        "status_fg": bright,
+        "connect_bg": sel,
+        "connect_hover": hover,
+        "qss": qss,
+    }
+
+
+THEMES.update({
+    "cyber_pink": _make_theme(
+        "صورتی سایبری", "#ff3cac", "#ff7ac6", "#ffb3de",
+        "#12060f", "#1b0a17", "#260d20", "#4a1a3c", "#5a1445", "#3a1030", "#ffe6f4", "#7a4a68"),
+    "sunset_orange": _make_theme(
+        "نارنجی غروب", "#ff8a1f", "#ffa94d", "#ffd0a0",
+        "#130a04", "#1d1007", "#27160a", "#5a3412", "#6a3408", "#3d2008", "#fff0e0", "#7d5a3a"),
+    "ocean_teal": _make_theme(
+        "فیروزه‌ای اقیانوسی", "#19d3c5", "#4fe3d6", "#9ff3ec",
+        "#041412", "#071d1b", "#0b2825", "#154a45", "#0a4a46", "#0d3633", "#e2fffc", "#3f6e6a"),
+    "dracula": _make_theme(
+        "دراکولا", "#bd93f9", "#caa9fa", "#e4d3ff",
+        "#1e1f29", "#282a36", "#2f3242", "#44475a", "#4b4e6b", "#3a3d52", "#f8f8f2", "#6272a4"),
+    "midnight_indigo": _make_theme(
+        "نیمه‌شب ایندیگو", "#7c83ff", "#9aa0ff", "#c7caff",
+        "#080a1a", "#0e1128", "#151938", "#2b3170", "#2a2f78", "#1e2352", "#e8eaff", "#505694"),
+    "graphite": _make_theme(
+        "گرافیت نقره‌ای", "#cfd8dc", "#b0bec5", "#eceff1",
+        "#0f1113", "#16191c", "#1d2125", "#363c42", "#394047", "#2a2f34", "#eceff1", "#5f6a72"),
+})
+
+
 def _scrollbar_qss(palette: dict) -> str:
     accent = palette["accent"]
     soft = palette["accent_soft"]
@@ -843,6 +1047,7 @@ def load_settings() -> dict:
         "theme": "neon_blue",
         "last_connected_server": None,
         "last_connected_sub_id": None,
+        "last_notified_update": None,
     }
     if SETTINGS_FILE.exists():
         try:
@@ -857,8 +1062,12 @@ def load_settings() -> dict:
                 last_sub = raw.get("last_connected_sub_id")
                 if not isinstance(last_sub, str) or not last_sub.strip():
                     last_sub = None
+                last_upd = raw.get("last_notified_update")
+                if not isinstance(last_upd, str) or not last_upd.strip():
+                    last_upd = None
                 return {
                     "theme": theme,
+                    "last_notified_update": last_upd,
                     "last_connected_server": last_srv,
                     "last_connected_sub_id": last_sub,
                 }
@@ -1001,6 +1210,13 @@ def make_neon_icon(kind: str, color: str = "#00e5ff", size: int = 16) -> QIcon:
         p.drawEllipse(QPointF(size * 0.38, size * 0.38), 1.3, 1.3)
         p.drawEllipse(QPointF(size * 0.62, size * 0.38), 1.3, 1.3)
         p.drawEllipse(QPointF(size * 0.38, size * 0.62), 1.3, 1.3)
+
+    elif kind == "info":
+        rect = QRectF(m + 1.0, m + 1.0, w - 2.0, w - 2.0)
+        p.drawEllipse(rect)
+        p.drawLine(QPointF(size * 0.5, size * 0.46), QPointF(size * 0.5, size - m - 4.0))
+        p.setBrush(c)
+        p.drawEllipse(QPointF(size * 0.5, m + 4.4), 0.9, 0.9)
 
     elif kind == "win_min":
         p.drawLine(QPointF(m + 1.5, size * 0.65), QPointF(size - m - 1.5, size * 0.65))
@@ -1345,6 +1561,96 @@ def start_fetch(url: str, worker: FetchWorker) -> threading.Thread:
     return t
 
 
+# ---------------------- Text direction helper ----------------------
+
+_PERSIAN_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+
+
+def _is_rtl_text(text: str) -> bool:
+    """True اگر متن عمدتاً فارسی/عربی باشد؛ متن انگلیسی (مثل ارورها) False می‌دهد."""
+    fa = len(_PERSIAN_RE.findall(text or ""))
+    en = len(_LATIN_RE.findall(text or ""))
+    return fa > 0 and fa >= en
+
+
+# ---------------------- Update checker ----------------------
+
+def _version_tuple(text: str) -> list:
+    return [int(n) for n in re.findall(r"\d+", text or "")[:4]] or [0]
+
+
+def _is_newer(remote: str, local: str) -> bool:
+    a, b = _version_tuple(remote), _version_tuple(local)
+    n = max(len(a), len(b))
+    a += [0] * (n - len(a))
+    b += [0] * (n - len(b))
+    return a > b
+
+
+def parse_update_info(text: str) -> dict:
+    """
+    فرمت فایل version.txt روی گیت‌هاب:
+
+        1.0.1
+        download: https://github.com/DuckJust/DuckV2RayLite/releases   (اختیاری)
+        - رفع باگ ...
+        - تم‌های جدید ...
+
+    خط اول شماره نسخه است، خط download اختیاری است و بقیه خطوط توضیح تغییرات.
+    """
+    lines = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    version = None
+    url = ""
+    notes = []
+    for raw in lines:
+        line = raw.strip()
+        if version is None:
+            if not line:
+                continue
+            m = re.search(r"\d+(?:\.\d+)*", line)
+            if not m:
+                raise ValueError("فرمت فایل نسخه نامعتبر است: خط اول باید شماره نسخه باشد")
+            version = m.group(0)
+            continue
+        if line.lower().startswith(("download:", "url:", "link:")):
+            cand = line.split(":", 1)[1].strip()
+            parsed = urlparse(cand)
+            if parsed.scheme in ("http", "https") and parsed.netloc:
+                url = cand
+            continue
+        notes.append(raw.rstrip())
+    if version is None:
+        raise ValueError("فایل نسخه خالی است")
+    return {"version": version, "url": url or RELEASES_URL, "notes": "\n".join(notes).strip()}
+
+
+class UpdateWorker(QObject):
+    done = pyqtSignal(dict)
+
+
+def start_update_check(worker: UpdateWorker, manual: bool) -> threading.Thread:
+    def _run():
+        result = {"manual": manual, "ok": False}
+        try:
+            r = requests.get(
+                UPDATE_INFO_URL,
+                headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"},
+                timeout=(6, 10),
+            )
+            r.raise_for_status()
+            r.encoding = "utf-8"
+            result.update(parse_update_info(r.text[:20000]))
+            result["ok"] = True
+        except Exception as e:
+            result["error"] = str(e)
+        worker.done.emit(result)
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    return t
+
+
 # ---------------------- Dialogs ----------------------
 
 class AddSubDialog(QDialog):
@@ -1583,6 +1889,26 @@ class GlobalHistoryDialog(QDialog):
 
 # ---------------------- Custom Title Bar ----------------------
 
+class ClampedMenu(QMenu):
+    """منویی که هیچ‌وقت از لبه‌ی چپ/راست پنجره اصلی بیرون نمی‌زند (حتی وقتی پنجره کوچک است)."""
+
+    def __init__(self, title: str, window: QWidget):
+        super().__init__(title, window)
+        self._win = window
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        try:
+            frame = self._win.frameGeometry()
+            g = self.geometry()
+            x = min(g.x(), frame.right() - g.width() + 1)
+            x = max(x, frame.left())
+            if x != g.x():
+                self.move(x, g.y())
+        except RuntimeError:
+            pass
+
+
 class CustomTitleBar(QWidget):
     def __init__(self, window: QWidget, title_text: str = "Duck V2ray — Lite"):
         super().__init__(window)
@@ -1601,17 +1927,17 @@ class CustomTitleBar(QWidget):
 
         # ترتیب استاندارد نوار عنوان ویندوز: بستن، بزرگ‌نمایی، کوچک‌نمایی
         self.close_btn = QPushButton("×")
-        self.close_btn.setToolTip("بستن برنامه")
+        
         self.close_btn.setFixedSize(40, 38)
         self.close_btn.clicked.connect(self._win.close)
 
         self.max_btn = QPushButton("□")
-        self.max_btn.setToolTip("بزرگ‌نمایی")
+        
         self.max_btn.setFixedSize(40, 38)
         self.max_btn.clicked.connect(self._toggle_maximize)
 
         self.min_btn = QPushButton("—")
-        self.min_btn.setToolTip("کوچک‌نمایی")
+        
         self.min_btn.setFixedSize(40, 38)
         self.min_btn.clicked.connect(self._win.showMinimized)
 
@@ -1721,7 +2047,7 @@ class MainWindow(QWidget):
         self.setWindowTitle("Duck V2ray — Lite")
 
         w, h = 1100, 640
-        self.setMinimumSize(820, 500)
+        self.setMinimumSize(1000, 500)
         self.resize(w, h)
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
         self._resize_margin = 7
@@ -1758,6 +2084,10 @@ class MainWindow(QWidget):
         self.traffic_monitor: TrafficMonitor | None = None
         self.flag_prefetcher: FlagPrefetcher | None = None
         self._keep_alive = None
+        self._update_worker = None
+        self._update_busy = False
+        self._update_dialog = None
+        self._status_full_text = ""
 
         try:
             if has_backup():
@@ -1783,6 +2113,7 @@ class MainWindow(QWidget):
             QTimer.singleShot(0, lambda key=self.target_focus_key: self._focus_server_by_key(key))
         if self.sub_list.count() == 0:
             self._set_status("هنوز سابی اضافه نکردی — روی «افزودن ساب» بزن")
+        self._schedule_update_check()
 
     def _resize_edges_at(self, global_pos):
         frame = self.frameGeometry()
@@ -1887,10 +2218,33 @@ class MainWindow(QWidget):
 
         return super().eventFilter(watched, event)
 
-    def _set_status(self, text: str, is_error=False):
+    def _set_status(self, text: str, is_error=False, details: str | None = None):
+        text = "" if text is None else str(text)
+        self._status_full_text = details if details else text
+
+        shown = text
+        truncated = len(shown) > STATUS_MAX_CHARS
+        if truncated:
+            shown = shown[:STATUS_MAX_CHARS].rstrip() + "…"
+
+        rtl = _is_rtl_text(text)
+        direction = "rtl" if rtl else "ltr"
+        align = "right" if rtl else "left"
         color = "#ff6b8b" if is_error else self.palette["status_fg"]
-        html = f'<div dir="rtl" style="text-align: right; color: {color}; font-family: Tahoma, Arial; font-size: 10pt;">{text}</div>'
-        self.status.setText(html)
+        safe = _html_escape(shown).replace("\n", "<br>")
+        markup = (
+            f'<div dir="{direction}" align="{align}" style="text-align: {align}; color: {color}; '
+            f'font-family: Tahoma, Arial; font-size: 10pt;">{safe}</div>'
+        )
+        self.status.setAlignment((Qt.AlignRight if rtl else Qt.AlignLeft) | Qt.AlignVCenter)
+        self.status.setText(markup)
+
+        btn = getattr(self, "status_detail_btn", None)
+        if btn is not None:
+            btn.setVisible(bool(is_error or details or truncated or "\n" in text))
+
+    def _show_status_details(self):
+        self._show_error_dialog("جزئیات پیام", self._status_full_text or "")
 
     def _show_error_dialog(self, title, message):
         dlg = QDialog(self)
@@ -1910,12 +2264,25 @@ class MainWindow(QWidget):
         txt = QTextEdit()
         txt.setReadOnly(True)
         txt.setPlainText(message)
-        txt.setLayoutDirection(Qt.LeftToRight)
+        txt.setLayoutDirection(Qt.RightToLeft if _is_rtl_text(message) else Qt.LeftToRight)
         layout.addWidget(txt)
+
+        copy_btn = QPushButton("کپی متن")
+
+        def _copy():
+            QApplication.clipboard().setText(message)
+            copy_btn.setText("✓ کپی شد")
+
+        copy_btn.clicked.connect(_copy)
 
         btn = QPushButton("بستن")
         btn.clicked.connect(dlg.accept)
-        layout.addWidget(btn)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addWidget(copy_btn)
+        btn_row.addWidget(btn)
+        layout.addLayout(btn_row)
 
         dlg.exec_()
 
@@ -1935,42 +2302,47 @@ class MainWindow(QWidget):
         self.menu_bar.setContentsMargins(6, 2, 6, 2)
 
         self.test_all_action = QAction("تست همه", self)
-        self.test_all_action.setToolTip("تست سرعت و سلامت همه سرورهای ساب فعلی")
+        
         self.test_all_action.triggered.connect(self.on_test_all)
         self.menu_bar.addAction(self.test_all_action)
 
         self.test_one_action = QAction("تست انتخاب شده", self)
-        self.test_one_action.setToolTip("تست مجدد سرور انتخاب‌شده")
+        
         self.test_one_action.triggered.connect(self.on_test_selected)
         self.menu_bar.addAction(self.test_one_action)
 
         # این اکشن همچنان برای توقف تست فعال است، اما در ردیف اصلی نمایش داده نمی‌شود.
         self.stop_test_action = QAction("توقف تست جاری", self)
-        self.stop_test_action.setToolTip("لغو تست در حال اجرا")
+        
         self.stop_test_action.setEnabled(False)
         self.stop_test_action.triggered.connect(self.on_stop_test)
 
         self.history_action = QAction("تاریخچه مصرف", self)
-        self.history_action.setToolTip("نمایش جزئیات مصرف و نشست‌های سرور انتخاب‌شده")
+        
         self.history_action.triggered.connect(self.on_show_history)
         self.menu_bar.addAction(self.history_action)
 
         self.global_history_action = QAction("تاریخچه مصرف کل", self)
-        self.global_history_action.setToolTip("نمایش مجموع مصرف دانلود و آپلود همه سرورها")
+        
         self.global_history_action.triggered.connect(self.on_show_global_history)
         self.menu_bar.addAction(self.global_history_action)
 
         self.menu_import_action = QAction("ایمپورت", self)
-        self.menu_import_action.setToolTip("افزودن کانفیگ‌ها از فایل متنی TXT")
+        
         self.menu_import_action.triggered.connect(self.on_import_txt)
         self.menu_bar.addAction(self.menu_import_action)
 
         self.menu_export_action = QAction("اکسپورت", self)
-        self.menu_export_action.setToolTip("ذخیره کانفیگ‌های انتخاب‌شده یا کل ساب در فایل TXT")
+        
         self.menu_export_action.triggered.connect(self.on_export_txt)
         self.menu_bar.addAction(self.menu_export_action)
 
-        self.theme_menu = QMenu("تم", self)
+        self.update_action = QAction("بررسی آپدیت", self)
+        
+        self.update_action.triggered.connect(lambda: self.check_for_updates(manual=True))
+        self.menu_bar.addAction(self.update_action)
+
+        self.theme_menu = ClampedMenu("تم", self)
         self.theme_menu.setLayoutDirection(Qt.RightToLeft)
         self.theme_group = QActionGroup(self)
         self.theme_group.setExclusive(True)
@@ -1987,7 +2359,7 @@ class MainWindow(QWidget):
 
         self.theme_btn = QToolButton(self.menu_bar)
         self.theme_btn.setText("تم")
-        self.theme_btn.setToolTip("انتخاب تم برنامه")
+        
         self.theme_btn.setMenu(self.theme_menu)
         self.theme_btn.setPopupMode(QToolButton.InstantPopup)
         self.theme_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
@@ -2042,6 +2414,7 @@ class MainWindow(QWidget):
         self.global_history_action.setIcon(make_neon_icon("globe", bright, icon_size))
         self.menu_import_action.setIcon(make_neon_icon("import_icon", bright, icon_size))
         self.menu_export_action.setIcon(make_neon_icon("export_icon", bright, icon_size))
+        self.update_action.setIcon(make_neon_icon("import_icon", accent, icon_size))
 
         for k, act in self._theme_actions.items():
             col = THEMES[k]["accent"] if k == theme_key else bright
@@ -2062,6 +2435,7 @@ class MainWindow(QWidget):
         self.add_sub_btn.setIcon(make_neon_icon("plus", accent, icon_size))
         self.refresh_sub_btn.setIcon(make_neon_icon("refresh", bright, icon_size))
         self.delete_sub_btn.setIcon(make_neon_icon("trash", bright, icon_size))
+        self.about_btn.setIcon(make_neon_icon("info", accent, icon_size))
 
         self.sidebar_label.setStyleSheet(f"font-weight: bold; color: {accent}; padding: 6px 4px;")
         self.speed_chart.set_palette(self.palette)
@@ -2104,7 +2478,7 @@ class MainWindow(QWidget):
         icon_size = 15
 
         self.delete_selected_btn = QPushButton("حذف انتخاب‌شده‌ها")
-        self.delete_selected_btn.setToolTip("حذف کانفیگ‌های انتخاب‌شده از ساب فعلی")
+        
         self.delete_selected_btn.setIconSize(QPixmap(icon_size, icon_size).size())
 
         self.show_all_sites_cb = QCheckBox("نمایش همه سایت‌های تست‌شده (حتی ناموفق‌ها)")
@@ -2112,31 +2486,37 @@ class MainWindow(QWidget):
         self.show_all_sites_cb.stateChanged.connect(self._populate_tree)
 
         self.expand_all_btn = QPushButton("باز کردن همه")
-        self.expand_all_btn.setToolTip("باز کردن جزئیات همه سرورها")
+        
         self.expand_all_btn.setIconSize(QPixmap(icon_size, icon_size).size())
         self.expand_all_btn.clicked.connect(self.tree.expandAll)
 
         self.collapse_all_btn = QPushButton("بستن همه")
-        self.collapse_all_btn.setToolTip("بستن جزئیات همه سرورها")
+        
         self.collapse_all_btn.setIconSize(QPixmap(icon_size, icon_size).size())
         self.collapse_all_btn.clicked.connect(self.tree.collapseAll)
 
         self.connect_btn = QPushButton("اتصال")
-        self.connect_btn.setToolTip("اتصال به سرور انتخاب‌شده")
+        
         self.connect_btn.setIconSize(QPixmap(17, 17).size())
 
         self.disconnect_btn = QPushButton("قطع")
-        self.disconnect_btn.setToolTip("قطع اتصال و ذخیره مصرف نشست")
+        
         self.disconnect_btn.setIconSize(QPixmap(16, 16).size())
         self.disconnect_btn.setEnabled(False)
 
         self.speed_chart = SpeedChart(max_points=60, palette=self.palette)
         self.speed_label = QLabel("↓ 0 B/s    ↑ 0 B/s")
-        self.speed_label.setToolTip("سرعت لحظه‌ای دانلود و آپلود")
+        
         self.total_label = QLabel("مصرف کل این نشست:  0 B")
-        self.total_label.setToolTip("مجموع حجم مصرف‌شده در نشست جاری")
+      
         self.breakdown_label = QLabel("↓ 0 B    ↑ 0 B")
-        self.breakdown_label.setToolTip("تفکیک دانلود و آپلود نشست جاری")
+        
+
+        self.status_detail_btn = QPushButton("جزئیات")
+        
+        self.status_detail_btn.setFixedHeight(42)
+        self.status_detail_btn.setVisible(False)
+        self.status_detail_btn.clicked.connect(self._show_status_details)
 
         self.status = QLabel("")
         self.status.setFixedHeight(42)
@@ -2170,7 +2550,12 @@ class MainWindow(QWidget):
         main_col.addWidget(self.speed_label)
         main_col.addWidget(self.total_label)
         main_col.addWidget(self.breakdown_label)
-        main_col.addWidget(self.status)
+        status_row = QHBoxLayout()
+        status_row.setSpacing(6)
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.addWidget(self.status_detail_btn)
+        status_row.addWidget(self.status, 1)
+        main_col.addLayout(status_row)
 
         self.sidebar_label = QLabel("ساب‌سکریپشن‌ها")
         self.sub_list = QListWidget()
@@ -2178,19 +2563,24 @@ class MainWindow(QWidget):
         self.sub_list.setMaximumWidth(305)
 
         self.add_sub_btn = QPushButton("افزودن ساب")
-        self.add_sub_btn.setToolTip("افزودن لینک ساب‌سکریپشن جدید")
+        
         self.add_sub_btn.setIconSize(QPixmap(icon_size, icon_size).size())
 
         self.refresh_sub_btn = QPushButton("به‌روزرسانی ساب")
-        self.refresh_sub_btn.setToolTip("دریافت مجدد سرورهای ساب فعلی")
+        
         self.refresh_sub_btn.setIconSize(QPixmap(icon_size, icon_size).size())
 
         self.delete_sub_btn = QPushButton("حذف ساب")
-        self.delete_sub_btn.setToolTip("حذف ساب انتخاب‌شده")
+        
         self.delete_sub_btn.setIconSize(QPixmap(icon_size, icon_size).size())
 
         self.refresh_sub_btn.setEnabled(False)
         self.delete_sub_btn.setEnabled(False)
+
+        self.about_btn = QPushButton("درباره ما")
+        
+        self.about_btn.setIconSize(QPixmap(icon_size, icon_size).size())
+        self.about_btn.clicked.connect(self.on_about)
 
         row2 = QHBoxLayout()
         row2.setSpacing(8)
@@ -2204,6 +2594,7 @@ class MainWindow(QWidget):
         sidebar.addWidget(self.sub_list, 1)
         sidebar.addWidget(self.add_sub_btn)
         sidebar.addLayout(row2)
+        sidebar.addWidget(self.about_btn)
 
         content_row = QHBoxLayout()
         content_row.setSpacing(12)
@@ -3071,7 +3462,11 @@ class MainWindow(QWidget):
             display_msg = ("پورت‌های برنامه توسط یک پردازش قبلی اشغال شده است.\n"
                            "برنامه به صورت خودکار سعی می‌کند پردازش‌های قبلی را ببندد، لطفاً دوباره روی «اتصال» کلیک کنید.")
 
-        self._set_status("خطا در اتصال. برای مشاهده جزئیات، پنجره خطا یا کنسول را بررسی کنید.", is_error=True)
+        full_details = display_msg if display_msg == msg else f"{display_msg}\n\n{'-' * 40}\n{msg}"
+        self._set_status(
+            "خطا در اتصال. برای مشاهده جزئیات، پنجره خطا یا کنسول را بررسی کنید.",
+            is_error=True, details=full_details,
+        )
         self._safe_disconnect()
         self._show_error_dialog("خطای اتصال Xray", display_msg)
 
@@ -3098,6 +3493,158 @@ class MainWindow(QWidget):
         self._update_connection_colors()
         self.connect_btn.setEnabled(True)
         self.disconnect_btn.setEnabled(False)
+
+    # ---------- About ----------
+    def on_about(self):
+        accent = self.palette["accent"]
+        dlg = QDialog(self)
+        dlg.setStyleSheet(self.palette["qss"])
+        dlg.setWindowTitle("درباره ما")
+        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+        dlg.setLayoutDirection(Qt.RightToLeft)
+        dlg.resize(420, 300)
+
+        layout = QVBoxLayout(dlg)
+        layout.setSpacing(10)
+        layout.setContentsMargins(18, 16, 18, 16)
+
+        title = QLabel("Duck V2ray — Lite")
+        title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet(f"font-size: 15pt; font-weight: bold; color: {accent};")
+        layout.addWidget(title)
+
+        ver = QLabel(f"نسخه {APP_VERSION}")
+        ver.setAlignment(Qt.AlignCenter)
+        layout.addWidget(ver)
+
+        dev = QLabel(f"سازنده:  {ABOUT_DEVELOPER}")
+        dev.setAlignment(Qt.AlignCenter)
+        dev.setTextFormat(Qt.PlainText)
+        dev.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        dev.setStyleSheet("font-size: 11pt; font-weight: bold; padding: 8px 0;")
+        layout.addWidget(dev)
+
+        def link_row(caption: str, url: str):
+            cap = QLabel(caption)
+            cap.setAlignment(Qt.AlignCenter)
+            layout.addWidget(cap)
+            lnk = QLabel(f'<a href="{url}"><span style="color:{accent};">{url}</span></a>')
+            lnk.setTextFormat(Qt.RichText)
+            lnk.setOpenExternalLinks(True)
+            lnk.setTextInteractionFlags(Qt.TextBrowserInteraction)
+            lnk.setAlignment(Qt.AlignCenter)
+            lnk.setLayoutDirection(Qt.LeftToRight)
+            lnk.setCursor(Qt.PointingHandCursor)
+            layout.addWidget(lnk)
+
+        link_row("کانال تلگرام", ABOUT_TELEGRAM_URL)
+        link_row("گیت‌هاب", ABOUT_GITHUB_URL)
+
+        layout.addStretch(1)
+        close_btn = QPushButton("بستن")
+        close_btn.clicked.connect(dlg.accept)
+        layout.addWidget(close_btn)
+
+        dlg.exec_()
+
+    # ---------- Update checker ----------
+    def _schedule_update_check(self):
+        QTimer.singleShot(UPDATE_AUTO_CHECK_DELAY_MS, lambda: self.check_for_updates(manual=False))
+
+    def check_for_updates(self, manual: bool = False):
+        if self._update_busy:
+            if manual:
+                self._set_status("بررسی به‌روزرسانی در حال انجام است...")
+            return
+        self._update_busy = True
+        if manual:
+            self.update_action.setEnabled(False)
+            self._set_status("در حال بررسی به‌روزرسانی...")
+        self._update_worker = UpdateWorker()
+        self._update_worker.done.connect(self._on_update_result)
+        start_update_check(self._update_worker, manual)
+
+    def _on_update_result(self, res: dict):
+        self._update_busy = False
+        self.update_action.setEnabled(True)
+        manual = bool(res.get("manual"))
+
+        if not res.get("ok"):
+            err = res.get("error") or "unknown error"
+            print(f"[update] check failed: {err}")
+            if manual:
+                self._set_status(f"بررسی به‌روزرسانی ناموفق بود: {err}", is_error=True)
+            return
+
+        version = res.get("version", "")
+        if not _is_newer(version, APP_VERSION):
+            if manual:
+                self._set_status(f"✅ شما از آخرین نسخه ({APP_VERSION}) استفاده می‌کنید")
+            return
+
+        # چک خودکار: هر نسخه فقط یک‌بار نشان داده می‌شود
+        if not manual and self.settings.get("last_notified_update") == version:
+            return
+        self.settings["last_notified_update"] = version
+        save_settings(self.settings)
+        self._show_update_dialog(res, modal=manual)
+
+    def _show_update_dialog(self, info: dict, modal: bool):
+        if self._update_dialog is not None:
+            try:
+                self._update_dialog.close()
+            except RuntimeError:
+                pass
+            self._update_dialog = None
+
+        version = info.get("version", "")
+        notes = info.get("notes", "")
+        url = info.get("url") or RELEASES_URL
+
+        dlg = QDialog(self)
+        dlg.setStyleSheet(self.palette["qss"])
+        dlg.setWindowTitle("نسخه جدید موجود است")
+        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+        dlg.setLayoutDirection(Qt.RightToLeft)
+        dlg.resize(480, 320 if notes else 170)
+
+        layout = QVBoxLayout(dlg)
+        layout.setSpacing(10)
+
+        head = QLabel(f"نسخه جدید {version} منتشر شده است.\nنسخه فعلی شما: {APP_VERSION}")
+        head.setTextFormat(Qt.PlainText)
+        head.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        layout.addWidget(head)
+
+        if notes:
+            notes_lbl = QLabel("تغییرات این نسخه:")
+            notes_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            layout.addWidget(notes_lbl)
+            box = QTextEdit()
+            box.setReadOnly(True)
+            box.setPlainText(notes)
+            box.setLayoutDirection(Qt.RightToLeft if _is_rtl_text(notes) else Qt.LeftToRight)
+            layout.addWidget(box, 1)
+
+        download_btn = QPushButton("دانلود نسخه جدید")
+        download_btn.clicked.connect(lambda: webbrowser.open(url))
+        later_btn = QPushButton("بعداً")
+        later_btn.clicked.connect(dlg.accept)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(download_btn)
+        row.addWidget(later_btn)
+        layout.addLayout(row)
+
+        if modal:
+            dlg.exec_()
+        else:
+            # بدون مزاحمت: پنجره غیرمسدودکننده است و فوکوس کیبورد را از کاربر نمی‌گیرد
+            dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+            dlg.setAttribute(Qt.WA_ShowWithoutActivating, True)
+            dlg.destroyed.connect(lambda *_: setattr(self, "_update_dialog", None))
+            self._update_dialog = dlg
+            dlg.show()
 
     # ---------- Close ----------
     def closeEvent(self, event):
