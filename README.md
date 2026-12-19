@@ -150,7 +150,19 @@ pyinstaller --noconfirm --onedir --windowed --name DuckV2RayLite ^
 
 ```text
 DuckV2RayLite/
-├── main.py               # رابط گرافیکی و منطق اصلی
+├── main.py               # نقطه‌ی شروع برنامه
+├── main_window.py        # پنجره‌ی اصلی و عملکردهای آن
+├── dialogs.py            # دیالوگ‌ها: افزودن ساب، جزئیات ساب، دریافت، تاریخچه
+├── widgets.py            # نمودار سرعت، تایتل‌بار، منو، آیتم درخت
+├── themes.py             # تم‌ها، استایل‌ها و تنظیمات
+├── icons.py              # آیکون‌های برداری نئونی
+├── storage.py            # ذخیره‌ی ساب‌ها و مصرف
+├── updater.py            # بررسی آپدیت
+├── core_runner.py        # بررسی xray و اجرای هسته
+├── workers.py            # دریافت ساب و دانلود پرچم‌ها
+├── error_handler.py      # نمایش خطاهای پیش‌بینی‌نشده
+├── utils.py              # توابع کمکی فرمت و متن
+├── app_config.py         # ثابت‌ها (نسخه، لینک‌ها، مسیر فایل‌ها)
 ├── xray_core.py          # ساخت کانفیگ Xray و اجرای هسته
 ├── sub_parser.py         # پارس لینک‌ها و Subscription
 ├── ping_test.py          # تست TCP و تست واقعی از داخل تونل
@@ -230,7 +242,7 @@ download: https://github.com/DuckJust/DuckV2RayLite/releases
 | | |
 |:--|:--|
 | سازنده | **duckjust 6821** |
-| تلگرام | [t.me/DuckWe2ray](https://t.me/DuckWe2ray) |
+| تلگرام | [t.me/v2raypink](https://t.me/v2raypink) |
 | گیت‌هاب | [github.com/DuckJust](https://github.com/DuckJust) |
 
 ## مجوز
